@@ -16,6 +16,7 @@
 #include "ControlRigSequencerEditorLibrary.h"
 #include "Editor.h"
 #include "Exporters/AnimSeqExportOption.h"
+#include "LevelSequenceEditorBlueprintLibrary.h"
 #include "MovieSceneBindingProxy.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
@@ -31,64 +32,67 @@ namespace
         UMovieScene* MovieScene,
         const FGuid& BindingId,
         FFrameNumber GapStartTick,
-        FFrameNumber GapEndTick)
+        FFrameNumber GapEndTick,
+        FFrameRate TickResolution,
+        FFrameRate DisplayRate)
     {
         if (!MovieScene || !BindingId.IsValid() || GapEndTick <= GapStartTick)
         {
             return;
         }
 
-        UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(
-            MovieScene->FindTrack(UMovieSceneControlRigParameterTrack::StaticClass(), BindingId)
-        );
-        if (!RigTrack)
-        {
-            UE_LOG(LogBlendingAuto, Warning, TEXT("RemoveControlRigKeysInTickRange: No ControlRigParameterTrack found."));
-            return;
-        }
+        // Snap gap bounds to clean display-frame ticks so sub-frame offsets (e.g. 44401) don't miss boundary keys
+        const int32 StartFrame = FFrameRate::TransformTime(FFrameTime(GapStartTick), TickResolution, DisplayRate).FloorToFrame().Value;
+        const int32 EndFrame   = FFrameRate::TransformTime(FFrameTime(GapEndTick), TickResolution, DisplayRate).CeilToFrame().Value;
 
-        // Open (exclusive) bounds preserve the last key of the outgoing clip and first key of the incoming clip
+        const FFrameNumber SnappedStartTick = FFrameRate::TransformTime(FFrameTime(StartFrame), DisplayRate, TickResolution).RoundToFrame();
+        const FFrameNumber SnappedEndTick   = FFrameRate::TransformTime(FFrameTime(EndFrame), DisplayRate, TickResolution).RoundToFrame();
+
+        // Exclusive bounds keep the last key of the outgoing clip and first key of the incoming clip
         const TRange<FFrameNumber> DeleteRange(
-            TRangeBound<FFrameNumber>::Exclusive(GapStartTick),
-            TRangeBound<FFrameNumber>::Exclusive(GapEndTick)
+            TRangeBound<FFrameNumber>::Exclusive(SnappedStartTick),
+            TRangeBound<FFrameNumber>::Exclusive(SnappedEndTick)
         );
 
-        for (UMovieSceneSection* Section : RigTrack->GetAllSections())
+        auto DeleteInChannels = [&DeleteRange](auto Channels)
         {
-            UMovieSceneControlRigParameterSection* RigSection = Cast<UMovieSceneControlRigParameterSection>(Section);
-            if (!RigSection)
+            for (auto* Channel : Channels)
             {
-                continue;
-            }
-
-            RigSection->Modify();
-            FMovieSceneChannelProxy& ChannelProxy = RigSection->GetChannelProxy();
-
-            for (FMovieSceneDoubleChannel* Channel : ChannelProxy.GetChannels<FMovieSceneDoubleChannel>())
-            {
+                if (!Channel) continue;
                 TArray<FFrameNumber> KeyTimes;
                 TArray<FKeyHandle> KeyHandles;
                 Channel->GetKeys(DeleteRange, &KeyTimes, &KeyHandles);
-
                 if (KeyHandles.Num() > 0)
                 {
                     Channel->DeleteKeys(KeyHandles);
                 }
             }
+        };
 
-            for (FMovieSceneFloatChannel* Channel : ChannelProxy.GetChannels<FMovieSceneFloatChannel>())
+        for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), BindingId))
+        {
+            UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(Track);
+            if (!RigTrack) continue;
+
+            RigTrack->Modify();
+            for (UMovieSceneSection* Section : RigTrack->GetAllSections())
             {
-                TArray<FFrameNumber> KeyTimes;
-                TArray<FKeyHandle> KeyHandles;
-                Channel->GetKeys(DeleteRange, &KeyTimes, &KeyHandles);
+                UMovieSceneControlRigParameterSection* RigSection = Cast<UMovieSceneControlRigParameterSection>(Section);
+                if (!RigSection) continue;
 
-                if (KeyHandles.Num() > 0)
-                {
-                    Channel->DeleteKeys(KeyHandles);
-                }
+                RigSection->Modify();
+                FMovieSceneChannelProxy& Proxy = RigSection->GetChannelProxy();
+
+                DeleteInChannels(Proxy.GetChannels<FMovieSceneDoubleChannel>());
+                DeleteInChannels(Proxy.GetChannels<FMovieSceneFloatChannel>());
+                DeleteInChannels(Proxy.GetChannels<FMovieSceneBoolChannel>());
+                DeleteInChannels(Proxy.GetChannels<FMovieSceneIntegerChannel>());
+                DeleteInChannels(Proxy.GetChannels<FMovieSceneByteChannel>());
+
+
+                RigSection->MarkAsChanged();
             }
-
-            RigSection->MarkAsChanged();
+            RigTrack->MarkAsChanged();
         }
     }
 }
@@ -139,6 +143,8 @@ bool FBlendingAutomationBlender::BlendAnimationSectionsAndMatchToBone(
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to set playback range for the level sequence."));
     }
 
+    ULevelSequenceEditorBlueprintLibrary::RefreshCurrentLevelSequence();
+
     // Call the function to bake the binding to the control rig
     if (!BakeBindingToControlRig(SubstitutionContext, SubstitutionRequest))
     {
@@ -146,9 +152,12 @@ bool FBlendingAutomationBlender::BlendAnimationSectionsAndMatchToBone(
         return false;
     }
 
+    ULevelSequenceEditorBlueprintLibrary::RefreshCurrentLevelSequence();
+
     // Mark the sequence as changed so the modification can be saved
     SubstitutionContext.MovieScene->MarkAsChanged();
 
+    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully blended animation sections and matched to bone."));
 
     return true;
 }
@@ -194,11 +203,30 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
         }
     }
 
-    // print the gap ranges for debugging
-    for (const auto& GapRange : GapTickRanges)
+    for (const TPair<FFrameNumber, FFrameNumber>& GapRange : GapTickRanges)
     {
-        // print in frames
-        UE_LOG(LogBlendingAuto, Display, TEXT("Gap Range: Start Tick = %d, End Tick = %d"), GapRange.Key.Value, GapRange.Value.Value);
+        const FFrameTime StartDisplayTime = FFrameRate::TransformTime(
+            FFrameTime(GapRange.Key),
+            SubstitutionContext.TickResolution,
+            SubstitutionContext.DisplayRate
+        );
+        const FFrameTime EndDisplayTime = FFrameRate::TransformTime(
+            FFrameTime(GapRange.Value),
+            SubstitutionContext.TickResolution,
+            SubstitutionContext.DisplayRate
+        );
+
+        UE_LOG(
+            LogBlendingAuto,
+            Display,
+            TEXT("Gap Range: Frames [%d -> %d] (exact: %.2f -> %.2f) | Ticks [%d -> %d]"),
+            StartDisplayTime.RoundToFrame().Value,
+            EndDisplayTime.RoundToFrame().Value,
+            StartDisplayTime.AsDecimal(),
+            EndDisplayTime.AsDecimal(),
+            GapRange.Key.Value,
+            GapRange.Value.Value
+        );
     }
 
     if (SubstitutionContext.TargetSkeletalMesh && GEditor)
@@ -217,11 +245,13 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
         }
     }
 
-
     bool bReduceKeys = true; // Set to true to reduce keys during baking, false to keep all keys
     float Tolerance = 0.01f; // Tolerance for key reduction, adjust as needed
     bool bResetControls = false; // Set to true to reset controls after baking, false to keep current control values
 
+    USequencerAbstractionBPLibrary::OpenLevelSequenceInSequencer(SubstitutionRequest.LevelSequence);
+
+    UE_LOG(LogBlendingAuto, Display, TEXT("Baking binding to Control Rig: SkeletalMeshBindingId=%s, ControlRigClass=%s"), *SkeletalMeshBindingId.ToString(), *ControlRigClass->GetName());
     bool bBakeSuccess = UBakeAbstraction::BakeBindingToControlRig(
         SkeletalMeshBindingId,
         ControlRigClass,
@@ -235,6 +265,8 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to bake binding to Control Rig."));
         return false;
     }
+
+    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully baked binding to Control Rig."));
 
     // After baking, ensure that the Control Rig track and its sections are active and set to Absolute blend type
     if (UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(
@@ -261,13 +293,16 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
             SubstitutionContext.MovieScene,
             SkeletalMeshBindingId,
             GapRange.Key,
-            GapRange.Value
+            GapRange.Value,
+            SubstitutionContext.TickResolution,
+            SubstitutionContext.DisplayRate
         );
     }
 
+    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully removed Control Rig keys in gaps between sections."));
+
     SubstitutionContext.MovieScene->MarkAsChanged();
     return true;
-
 
 }
 
@@ -353,8 +388,6 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move new section to start frame %d: %s"), NewStartFrameOffset, *Result.Error);
         return false;
     }
-
-    UE_LOG(LogBlendingAuto, Display, TEXT("New start Frame for new section %d"), NewStartFrameOffset);
 
     FFrameTime NewSectionEndTime = NewSection->GetRange().GetUpperBoundValue();
 

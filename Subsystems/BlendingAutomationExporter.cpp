@@ -13,8 +13,6 @@
  * Bakes the blended animation sequences to a new animation sequence.
  * Work in progress: Exporting the markers to an SRT file does not work yet.
  */
-
-
 bool FBlendingAutomationExporter::BakeAnimationSequence(
     FSubstitutionContext& SubstitutionContext,
     const FSubstitutionRequest& SubstitutionRequest)

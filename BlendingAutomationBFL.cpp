@@ -21,9 +21,11 @@
 #include "Tracks/MovieSceneSkeletalAnimationTrack.h"
 
 #include "AnimationExport.h"
+#include "Misc/ScopeExit.h"
 #include "MocapImportSubsystem.h"
 #include "SequencerAbstractionBPLibrary.h"
 #include "SkeletalSequenceDataAsset.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "Subsystems/BlendingAutomationBlender.h"
 #include "Subsystems/BlendingAutomationExporter.h"
 #include "Subsystems/BlendingAutomationSplitter.h"
@@ -63,6 +65,21 @@ bool UBlendingAutomationBFL::ProcessAnimationSubstitution(
         return false;
     }
 
+    // Ensure Sequencer and ControlRigEditMode close cleanly after Stage 5 (or on any early return)
+    ON_SCOPE_EXIT {
+        // Close all editors for the level sequence
+        if (GEditor)
+        {
+            if (UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+            {
+                AssetEditorSubsystem->CloseAllEditorsForAsset(SubstitutionRequest.LevelSequence);
+            }
+        } else
+        {
+            UE_LOG(LogBlendingAuto, Warning, TEXT("GEditor is null, cannot close editors for the level sequence."));
+        }
+    };
+
     // --- Stage 2: Place Markers and Split Sections ---
     UE_LOG(LogBlendingAuto, Display, TEXT("     [2/5] Parsing markers & splitting timeline..."));
     if (!FBlendingAutomationSplitter::PlaceMarkersAndSplit(SubstitutionContext, SubstitutionRequest))
@@ -92,11 +109,11 @@ bool UBlendingAutomationBFL::ProcessAnimationSubstitution(
         return false;
     }
 
+    // TODO: move this to export stage, and export the baked animation to FBX
     // Load the baked animation sequence asset
     // TODO: Do not hardcode the path, make it a parameter or generate it based on the original animation sequence
     FString BakedAssetPath = FString::Printf(TEXT("/Game/Animations/BlendingAutomation/%s_Baked.%s_Baked"), *SubstitutionRequest.Label, *SubstitutionRequest.Label);
     OutNewAnimation = LoadObject<UAnimSequence>(nullptr, *BakedAssetPath);
-    
     USequencerAbstractionBPLibrary::SaveAsset(LevelSequence);
 
     // Export final baked animation to FBX

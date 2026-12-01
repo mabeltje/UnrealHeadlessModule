@@ -11,6 +11,7 @@ public class BlendingAutomationEditor : ModuleRules
             "CoreUObject",
             "Engine",
             "LevelSequence",
+            "LevelSequenceEditor",
             "MovieScene",
             "MovieSceneTracks",
             "MovieSceneTools",
