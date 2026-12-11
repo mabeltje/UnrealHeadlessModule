@@ -24,11 +24,13 @@
 #include "Misc/ScopeExit.h"
 #include "MocapImportSubsystem.h"
 #include "SequencerAbstractionBPLibrary.h"
+#include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "SkeletalSequenceDataAsset.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Subsystems/BlendingAutomationBlender.h"
 #include "Subsystems/BlendingAutomationExporter.h"
 #include "Subsystems/BlendingAutomationSplitter.h"
+
 
 DEFINE_LOG_CATEGORY(LogBlendingAuto);
 
@@ -289,7 +291,16 @@ bool UBlendingAutomationBFL::ReplaceSection(
     }
 
     // Add the donor animation section to the level sequence
-    if (!AddDonorAnimationSection(SubstitutionRequest.LevelSequence, SubstitutionContext.MovieScene, SubstitutionContext.DisplayRate, SubstitutionContext.MarkerSectionMap, SubstitutionContext.Track, SubstitutionContext.DonorAnim, SectionIndex, SubstitutionRequest.Label))
+    if (!AddDonorAnimationSection(
+        SubstitutionRequest.LevelSequence,
+        SubstitutionContext.MovieScene,
+        SubstitutionContext.DisplayRate,
+        SubstitutionContext.MarkerSectionMap,
+        SubstitutionContext.Track,
+        SubstitutionContext.DonorAnim,
+        SectionIndex,
+        SubstitutionRequest.SubIndex,
+        SubstitutionRequest.Label))
     {
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to add donor animation section to the level sequence."));
         return false;
@@ -320,17 +331,30 @@ bool UBlendingAutomationBFL::ValidateInputParameters(
 bool UBlendingAutomationBFL::LoadAnimSequence(UMocapImportSubsystem* MocapSubsystem, 
     const FString& AnimationPath, 
     USkeleton* TargetSkeleton, 
-    UAnimSequence*& OutAnimSequence) {
+    UAnimSequence*& OutAnimSequence)
+{
     
     OutAnimSequence = nullptr;
 
+    // Check if the animation sequence already exists in the target path
+    const FString TargetPath = TEXT("/Game/Animations/BlendingAutomation");
+    const FString AssetName = FPaths::GetBaseFilename(AnimationPath);
+    const FString ExistingAssetPath = FString::Printf(TEXT("%s/%s.%s"), *TargetPath, *AssetName, *AssetName);
+
+    if (UAnimSequence* ExistingAnim = LoadObject<UAnimSequence>(nullptr, *ExistingAssetPath))
+    {
+        OutAnimSequence = ExistingAnim;
+        return true;
+    }
+
+    // If the animation sequence does not exist, import it using the MocapImportSubsystem
     if (!MocapSubsystem)
     {
         UE_LOG(LogBlendingAuto, Error, TEXT("LoadAnimSequence: MocapSubsystem is null."));
         return false;
     }
 
-    const FString TargetPath = TEXT("/Game/Animations/BlendingAutomation");
+    // const FString TargetPath = TEXT("/Game/Animations/BlendingAutomation");
     FString outFirstImportedAssetPath;
 
     bool importSuccess = MocapSubsystem->importAnimationFromFbx(
@@ -373,6 +397,28 @@ bool UBlendingAutomationBFL::ResetLevelSequence(
         {
             UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to remove animation section: %s"), *RemoveResult.Error);
             bRemoveSuccess = false;
+        }
+    }
+
+    // Also remove any leftover Control Rig tracks from prior substitutions
+    TArray<UMovieSceneTrack*> ControlRigTracksToRemove;
+    for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+    {
+        for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Binding.GetObjectGuid()))
+        {
+            if (Track)
+            {
+                ControlRigTracksToRemove.Add(Track);
+            }
+        }
+    }
+
+    if (ControlRigTracksToRemove.Num() > 0)
+    {
+        MovieScene->Modify();
+        for (UMovieSceneTrack* Track : ControlRigTracksToRemove)
+        {
+            MovieScene->RemoveTrack(*Track);
         }
     }
 
@@ -493,11 +539,9 @@ bool UBlendingAutomationBFL::FitTailSections(ULevelSequence* LevelSequence,
     // We need to make sure there is enough space for the new section to be added
     int32 NewStartDisplayFrameForTail = NewStartDisplayTimeForTail.FloorToFrame().Value + 1;
 
-    FSequenceOpenResult MoveResult;
-    bool bMoveSuccess = USequencerAbstractionBPLibrary::MoveAnimationSectionStartTo(LevelSequence, TailEntry->Section, NewStartDisplayFrameForTail, MoveResult);
-    if (!bMoveSuccess)
+    if (!MoveSectionAndMarkers(LevelSequence, MovieScene, TailEntry->Section, NewStartDisplayFrameForTail))
     {
-        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move section %s to start frame %d: %s"), *TailEntry->Section->GetName(), NewStartDisplayFrameForTail, *MoveResult.Error);
+        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move tail section to new start frame %d."), NewStartDisplayFrameForTail);
         return false;
     }
 
@@ -513,14 +557,13 @@ bool UBlendingAutomationBFL::AddDonorAnimationSection(
     UMovieSceneSkeletalAnimationTrack* Track, 
     UAnimSequence* donorAnimSequence,
     int32 SectionIndex,
+    int32 SubIndex,
     const FString& Label
     ) 
 {   
-    // TODO: Get this functions on the substitution context and request
-
     // Get the start frame of the section in the subindex from the marker section map
     FSectionLabelEntry* FoundEntry = MarkerSectionMap.Find(SectionIndex);
-    
+
     if (!FoundEntry)
     {
         UE_LOG(LogBlendingAuto, Warning, TEXT("No entry found for SectionIndex %d in MarkerSectionMap."), SectionIndex);
@@ -541,10 +584,41 @@ bool UBlendingAutomationBFL::AddDonorAnimationSection(
         return false;
     }
 
-    // Log the details of the new section for debugging
-    int32 NewSectionStartFrame = NewAnimSection->GetRange().GetLowerBoundValue().Value;
-    int32 NewSectionEndFrame = NewAnimSection->GetRange().GetUpperBoundValue().Value;
-    // UE_LOG(LogBlendingAuto, Display, TEXT("New animation section added: Start Frame = %d, End Frame = %d, Label = %s"), NewSectionStartFrame, NewSectionEndFrame, *Label);
+    // Update the substituted gloss's s: and e: markers to match the donor animation's range and label
+    const FFrameNumber DonorStartTick = NewAnimSection->GetRange().GetLowerBoundValue();
+    const FFrameNumber DonorEndTick   = NewAnimSection->GetRange().GetUpperBoundValue();
+
+    MovieScene->SortMarkedFrames();
+    TArray<FMovieSceneMarkedFrame> Markers = MovieScene->GetMarkedFrames();
+
+    int32 GlossIndex = 0;
+    for (FMovieSceneMarkedFrame& Marker : Markers)
+    {
+        if (Marker.Label.StartsWith(TEXT("s:")))
+        {
+            if (GlossIndex == SubIndex)
+            {
+                Marker.FrameNumber = DonorStartTick;
+                Marker.Label = FString::Printf(TEXT("s:%s"), *Label);
+            }
+        }
+        else if (Marker.Label.StartsWith(TEXT("e:")))
+        {
+            if (GlossIndex == SubIndex)
+            {
+                Marker.FrameNumber = DonorEndTick;
+                Marker.Label = FString::Printf(TEXT("e:%s"), *Label);
+            }
+            GlossIndex++;
+        }
+    }
+
+    MovieScene->DeleteMarkedFrames();
+    for (const FMovieSceneMarkedFrame& Marker : Markers)
+    {
+        MovieScene->AddMarkedFrame(Marker);
+    }
+    MovieScene->SortMarkedFrames();
 
     // Edit the marker section map to point to the new section
     FoundEntry->Section = NewAnimSection;
@@ -557,7 +631,6 @@ bool UBlendingAutomationBFL::AddDonorAnimationSection(
 
     return true;
 }
-
 
 bool UBlendingAutomationBFL::FindAllTracks(UMovieScene* MovieScene, TArray<UMovieSceneSkeletalAnimationTrack*>& OutTracks) {
     // Iterate through all object bindings (Actors / Components) in Sequencer
@@ -593,6 +666,64 @@ bool UBlendingAutomationBFL::FindAllSections(UMovieScene* MovieScene, TArray<UMo
             }
         }
     }
+    return true;
+}
+
+bool UBlendingAutomationBFL::MoveSectionAndMarkers(
+    ULevelSequence* LevelSequence,
+    UMovieScene* MovieScene,
+    UMovieSceneSection* Section,
+    int32 NewStartDisplayFrame,
+    bool bShiftFollowingMarkers)
+{
+    if (!LevelSequence || !MovieScene || !Section)
+    {
+        return false;
+    }
+
+    const FFrameNumber OldStartTick = Section->GetRange().GetLowerBoundValue();
+    const FFrameNumber OldEndTick   = Section->GetRange().GetUpperBoundValue();
+
+    FSequenceOpenResult MoveResult;
+    if (!USequencerAbstractionBPLibrary::MoveAnimationSectionStartTo(LevelSequence, Section, NewStartDisplayFrame, MoveResult))
+    {
+        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move section %s to start frame %d: %s"),
+            *Section->GetName(), NewStartDisplayFrame, *MoveResult.Error);
+        return false;
+    }
+
+    const FFrameNumber NewStartTick = Section->GetRange().GetLowerBoundValue();
+    const FFrameNumber TickDelta    = NewStartTick - OldStartTick;
+
+    UE_LOG(LogBlendingAuto, Display, TEXT("Moved section %s from start frame %d to new start frame %d (delta: %d)"),
+        *Section->GetName(), OldStartTick.Value, NewStartTick.Value, TickDelta.Value);
+
+    // if (TickDelta != 0)
+    // {
+    //     MovieScene->Modify();
+    //     TArray<FMovieSceneMarkedFrame> Markers = MovieScene->GetMarkedFrames();
+
+        // for (FMovieSceneMarkedFrame& Marker : Markers)
+        // {
+        //     const bool bIsInsideSection = (Marker.FrameNumber >= OldStartTick && Marker.FrameNumber <= OldEndTick);
+        //     // const bool bIsAfterSection  = (bShiftFollowingMarkers && Marker.FrameNumber > OldEndTick);
+
+        //     if (bIsInsideSection)
+        //     {
+        //         Marker.FrameNumber += TickDelta;
+        //     }
+        // }
+
+        // MovieScene->DeleteMarkedFrames();
+        // for (const FMovieSceneMarkedFrame& Marker : Markers)
+        // {
+        //     MovieScene->AddMarkedFrame(Marker);
+        // }
+
+    //     MovieScene->SortMarkedFrames();
+    //     MovieScene->MarkAsChanged();
+    // }
+
     return true;
 }
 

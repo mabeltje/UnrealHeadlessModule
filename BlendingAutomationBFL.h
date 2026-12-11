@@ -55,6 +55,26 @@ public:
         int32 SubIndex,
         UAnimSequence*& OutNewAnimation);
 
+    static bool AddDonorAnimationSection(
+        ULevelSequence* LevelSequence,
+        UMovieScene* MovieScene,
+        FFrameRate DisplayRate,
+        TMap<int32, FSectionLabelEntry>& MarkerSectionMap,
+        UMovieSceneSkeletalAnimationTrack* Track, 
+        UAnimSequence* donorAnimSequence,
+        int32 SectionIndex,
+        int32 SubIndex,
+        const FString& Label
+    );
+
+    static bool MoveSectionAndMarkers(
+        ULevelSequence* LevelSequence,
+        UMovieScene* MovieScene,
+        UMovieSceneSection* Section,
+        int32 NewStartDisplayFrame,
+        bool bShiftFollowingMarkers = true
+    );
+
 
 private:
     static bool LoadAndValidate(
@@ -101,16 +121,7 @@ private:
         FFrameRate DisplayRate
     );
 
-    static bool AddDonorAnimationSection(
-        ULevelSequence* LevelSequence,
-        UMovieScene* MovieScene,
-        FFrameRate DisplayRate,
-        TMap<int32, FSectionLabelEntry>& MarkerSectionMap,
-        UMovieSceneSkeletalAnimationTrack* Track, 
-        UAnimSequence* donorAnimSequence,
-        int32 SectionIndex,
-        const FString& Label
-    );
+
 
     // =========================================================================
     // Sequencer Track & Section Manipulation Helpers
@@ -130,6 +141,8 @@ private:
         int32 SectionIndex,
         UAnimSequence* donorAnimSequence
     );
+
+
 
     // =========================================================================
     // Debugging Utilities

@@ -157,8 +157,6 @@ bool FBlendingAutomationBlender::BlendAnimationSectionsAndMatchToBone(
     // Mark the sequence as changed so the modification can be saved
     SubstitutionContext.MovieScene->MarkAsChanged();
 
-    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully blended animation sections and matched to bone."));
-
     return true;
 }
 
@@ -251,7 +249,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
 
     USequencerAbstractionBPLibrary::OpenLevelSequenceInSequencer(SubstitutionRequest.LevelSequence);
 
-    UE_LOG(LogBlendingAuto, Display, TEXT("Baking binding to Control Rig: SkeletalMeshBindingId=%s, ControlRigClass=%s"), *SkeletalMeshBindingId.ToString(), *ControlRigClass->GetName());
     bool bBakeSuccess = UBakeAbstraction::BakeBindingToControlRig(
         SkeletalMeshBindingId,
         ControlRigClass,
@@ -265,8 +262,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to bake binding to Control Rig."));
         return false;
     }
-
-    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully baked binding to Control Rig."));
 
     // After baking, ensure that the Control Rig track and its sections are active and set to Absolute blend type
     if (UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(
@@ -298,8 +293,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
             SubstitutionContext.DisplayRate
         );
     }
-
-    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully removed Control Rig keys in gaps between sections."));
 
     SubstitutionContext.MovieScene->MarkAsChanged();
     return true;
@@ -381,11 +374,11 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
     int32 NewStartFrameOffset = HeadEndDisplayTime.FloorToFrame().Value + DisplayFrameOffset;
 
     // Move the new section to the new start frame (passing int32 frame)
-    FSequenceOpenResult Result;
-    bool bMoveSuccessNew = USequencerAbstractionBPLibrary::MoveAnimationSectionStartTo(SubstitutionRequest.LevelSequence, NewSection, NewStartFrameOffset, Result);
-    if (!bMoveSuccessNew)
+    // Move donor section (only shift markers inside this section, not tail markers yet)
+    if (!UBlendingAutomationBFL::MoveSectionAndMarkers(
+        SubstitutionRequest.LevelSequence, SubstitutionContext.MovieScene, NewSection, NewStartFrameOffset, /*bShiftFollowingMarkers=*/false))
     {
-        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move new section to start frame %d: %s"), NewStartFrameOffset, *Result.Error);
+        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move new section to new start frame %d."), NewStartFrameOffset);
         return false;
     }
 
@@ -395,15 +388,13 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
     FFrameTime NewSectionEndDisplayTime = FFrameRate::TransformTime(NewSectionEndTime, SubstitutionContext.TickResolution, SubstitutionContext.DisplayRate);
     int32 NewEndFrame = NewSectionEndDisplayTime.FloorToFrame().Value + DisplayFrameOffset;
     
-
     UE_LOG(LogBlendingAuto, Display, TEXT("New start Frame for tail section %d"), NewEndFrame);
 
     // Move the tail section to the new start frame
-    FSequenceOpenResult MoveResult;
-    bool bMoveSuccessTail = USequencerAbstractionBPLibrary::MoveAnimationSectionStartTo(SubstitutionRequest.LevelSequence, TailSection, NewEndFrame, MoveResult);
-    if (!bMoveSuccessTail)
-    {
-        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move section %s to start frame %d: %s"), *TailSection->GetName(), NewEndFrame, *MoveResult.Error);
+    if (!UBlendingAutomationBFL::MoveSectionAndMarkers(
+        SubstitutionRequest.LevelSequence, SubstitutionContext.MovieScene, TailSection, NewEndFrame, /*bShiftFollowingMarkers=*/true))
+    {   
+        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move tail section to new start frame %d."), NewEndFrame);
         return false;
     }
 
