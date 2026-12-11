@@ -117,9 +117,8 @@ private:
     // =========================================================================
 
     static bool ResetLevelSequence(
-        ULevelSequence* LevelSequence,
-        UMovieScene* MovieScene,
-        FGuid SkeletalMeshBindingId
+        const FSubstitutionRequest& SubstitutionRequest,
+        FSubstitutionContext& SubstitutionContext
     );
 
     static bool FitTailSections(

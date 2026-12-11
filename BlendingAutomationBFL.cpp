@@ -24,6 +24,7 @@
 #include "Misc/ScopeExit.h"
 #include "MocapImportSubsystem.h"
 #include "SequencerAbstractionBPLibrary.h"
+#include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "SkeletalSequenceDataAsset.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Subsystems/BlendingAutomationBlender.h"
@@ -252,7 +253,7 @@ bool UBlendingAutomationBFL::LoadAndValidate(
     }
 
     // Clear existing sections and markers from the level sequence to prepare for the substitution process
-    bool bResetSuccess = ResetLevelSequence(LevelSequence, SubstitutionContext.MovieScene, FGuid());
+    bool bResetSuccess = ResetLevelSequence(SubstitutionRequest, SubstitutionContext);
     if (!bResetSuccess)
     {
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to reset the level sequence."));
@@ -324,13 +325,23 @@ bool UBlendingAutomationBFL::LoadAnimSequence(UMocapImportSubsystem* MocapSubsys
     
     OutAnimSequence = nullptr;
 
+    // Check if the animation sequence already exists in the target path
+    const FString TargetPath = TEXT("/Game/Animations/BlendingAutomation");
+    const FString AssetName = FPaths::GetBaseFilename(AnimationPath);
+    const FString ExistingAssetPath = FString::Printf(TEXT("%s/%s.%s"), *TargetPath, *AssetName, *AssetName);
+
+    if (UAnimSequence* ExistingAnim = LoadObject<UAnimSequence>(nullptr, *ExistingAssetPath))
+    {
+        OutAnimSequence = ExistingAnim;
+        return true;
+    }
+
     if (!MocapSubsystem)
     {
         UE_LOG(LogBlendingAuto, Error, TEXT("LoadAnimSequence: MocapSubsystem is null."));
         return false;
     }
 
-    const FString TargetPath = TEXT("/Game/Animations/BlendingAutomation");
     FString outFirstImportedAssetPath;
 
     bool importSuccess = MocapSubsystem->importAnimationFromFbx(
@@ -356,19 +367,18 @@ bool UBlendingAutomationBFL::LoadAnimSequence(UMocapImportSubsystem* MocapSubsys
 // =============================================================================
 
 bool UBlendingAutomationBFL::ResetLevelSequence(
-    ULevelSequence* LevelSequence,
-    UMovieScene* MovieScene,
-    FGuid SkeletalMeshBindingId
+    const FSubstitutionRequest& SubstitutionRequest,
+    FSubstitutionContext& SubstitutionContext
 )
 {
     TArray<UMovieSceneSkeletalAnimationSection*> OutSections;
-    bool BfoundSections = FindAllSections(MovieScene, OutSections);
+    bool BfoundSections = FindAllSections(SubstitutionContext.MovieScene, OutSections);
 
     bool bRemoveSuccess = true;
     for (UMovieSceneSkeletalAnimationSection* Section : OutSections)
     {
         FSequenceOpenResult RemoveResult;
-        bool bSectionRemoved = USectionAbstraction::RemoveAnimationSection(LevelSequence, Section, RemoveResult);
+        bool bSectionRemoved = USectionAbstraction::RemoveAnimationSection(SubstitutionRequest.LevelSequence, Section, RemoveResult);
         if (!bSectionRemoved)
         {
             UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to remove animation section: %s"), *RemoveResult.Error);
@@ -376,9 +386,32 @@ bool UBlendingAutomationBFL::ResetLevelSequence(
         }
     }
 
-    MovieScene->DeleteMarkedFrames();
-    MovieScene->MarkAsChanged();
-    LevelSequence->MarkPackageDirty();
+    // Also remove any leftover Control Rig tracks from prior substitutions
+    TArray<UMovieSceneTrack*> ControlRigTracksToRemove;
+    const UMovieScene* ConstMovieScene = SubstitutionContext.MovieScene;
+    for (const FMovieSceneBinding& Binding : ConstMovieScene->GetBindings())
+    {
+        for (UMovieSceneTrack* Track : SubstitutionContext.MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Binding.GetObjectGuid()))
+        {
+            if (Track)
+            {
+                ControlRigTracksToRemove.Add(Track);
+            }
+        }
+    }
+
+    if (ControlRigTracksToRemove.Num() > 0)
+    {
+        SubstitutionContext.MovieScene->Modify();
+        for (UMovieSceneTrack* Track : ControlRigTracksToRemove)
+        {
+            SubstitutionContext.MovieScene->RemoveTrack(*Track);
+        }
+    }
+
+    SubstitutionContext.MovieScene->DeleteMarkedFrames();
+    SubstitutionContext.MovieScene->MarkAsChanged();
+    SubstitutionRequest.LevelSequence->MarkPackageDirty();
 
     return bRemoveSuccess;
 }
