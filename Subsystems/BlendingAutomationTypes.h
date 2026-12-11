@@ -82,6 +82,10 @@ struct FSubstitutionContext
     TMap<int32, FSectionLabelEntry> MarkerSectionMap;
     TArray<FMovieSceneMarkedFrame> PlacedMarkers;
 
+    // -- Transition Offsets ---
+    FFrameNumber OriginalHeadGapTicks = 0;
+    FFrameNumber OriginalTailGapTicks = 0;
+
     // --- Config Asset ---
     // const USkeletalSequenceDataAsset* Config = nullptr;
 };

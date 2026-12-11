@@ -206,7 +206,17 @@ bool FBlendingAutomationSplitter::SplitAnimationSection(
     RelevantMarkers.Add(CutStartMarker);
     RelevantMarkers.Add(CutEndMarker);
 
-    return SplitAnimationSections(Section, RelevantMarkers, SubstitutionContext, SubstitutionRequest);
+    if (!SplitAnimationSections(Section, RelevantMarkers, SubstitutionContext, SubstitutionRequest))
+    {
+        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to split animation sections based on relevant markers."));
+    }
+
+    // Remove the start and end markers from the level sequence after splitting
+    UE_LOG(LogBlendingAuto, Display, TEXT("Deleteting markers at indices: StartMarkerIndex=%d, EndMarkerIndex=%d with labels: %s, %s"), StartMarkerIndex, EndMarkerIndex, *StartMarker.Label, *EndMarker.Label);
+    MovieScene->DeleteMarkedFrame(StartMarkerIndex);
+    MovieScene->DeleteMarkedFrame(EndMarkerIndex - 1);
+
+    return true;
 }
 
 
