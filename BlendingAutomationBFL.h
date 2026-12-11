@@ -55,6 +55,14 @@ public:
         int32 SubIndex,
         UAnimSequence*& OutNewAnimation);
 
+    static bool MoveMarkersWithSection(
+        const FSubstitutionRequest& SubstitutionRequest,
+        FSubstitutionContext& SubstitutionContext,
+        FFrameNumber TickOffset,
+        FFrameNumber OriginalSectionStartTick,
+        FFrameNumber OriginalSectionEndTick
+    );
+
 
 private:
     static bool LoadAndValidate(
@@ -122,13 +130,12 @@ private:
     );
 
     static bool FitTailSections(
-        ULevelSequence* LevelSequence,
-        UMovieScene* MovieScene,
-        FFrameRate DisplayRate,
-        TMap<int32, FSectionLabelEntry>& MarkerSectionMap,
-        int32 SectionIndex,
-        UAnimSequence* donorAnimSequence
+        const FSubstitutionRequest& SubstitutionRequest,
+        FSubstitutionContext& SubstitutionContext,
+        int32 SectionIndex
     );
+
+   
 
     // =========================================================================
     // Debugging Utilities

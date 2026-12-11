@@ -157,8 +157,6 @@ bool FBlendingAutomationBlender::BlendAnimationSectionsAndMatchToBone(
     // Mark the sequence as changed so the modification can be saved
     SubstitutionContext.MovieScene->MarkAsChanged();
 
-    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully blended animation sections and matched to bone."));
-
     return true;
 }
 
@@ -215,18 +213,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
             SubstitutionContext.TickResolution,
             SubstitutionContext.DisplayRate
         );
-
-        UE_LOG(
-            LogBlendingAuto,
-            Display,
-            TEXT("Gap Range: Frames [%d -> %d] (exact: %.2f -> %.2f) | Ticks [%d -> %d]"),
-            StartDisplayTime.RoundToFrame().Value,
-            EndDisplayTime.RoundToFrame().Value,
-            StartDisplayTime.AsDecimal(),
-            EndDisplayTime.AsDecimal(),
-            GapRange.Key.Value,
-            GapRange.Value.Value
-        );
     }
 
     if (SubstitutionContext.TargetSkeletalMesh && GEditor)
@@ -251,7 +237,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
 
     USequencerAbstractionBPLibrary::OpenLevelSequenceInSequencer(SubstitutionRequest.LevelSequence);
 
-    UE_LOG(LogBlendingAuto, Display, TEXT("Baking binding to Control Rig: SkeletalMeshBindingId=%s, ControlRigClass=%s"), *SkeletalMeshBindingId.ToString(), *ControlRigClass->GetName());
     bool bBakeSuccess = UBakeAbstraction::BakeBindingToControlRig(
         SkeletalMeshBindingId,
         ControlRigClass,
@@ -265,8 +250,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to bake binding to Control Rig."));
         return false;
     }
-
-    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully baked binding to Control Rig."));
 
     // After baking, ensure that the Control Rig track and its sections are active and set to Absolute blend type
     if (UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(
@@ -298,8 +281,6 @@ bool FBlendingAutomationBlender::BakeBindingToControlRig(
             SubstitutionContext.DisplayRate
         );
     }
-
-    UE_LOG(LogBlendingAuto, Display, TEXT("Successfully removed Control Rig keys in gaps between sections."));
 
     SubstitutionContext.MovieScene->MarkAsChanged();
     return true;
@@ -359,6 +340,8 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
         return false;
     }
 
+    UMovieScene* MovieScene = SubstitutionContext.MovieScene;
+
     UMovieSceneSection* HeadSection = HeadEntry->Section;
     UMovieSceneSection* NewSection = NewEntry->Section;
     UMovieSceneSection* TailSection = TailEntry->Section;
@@ -368,7 +351,6 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
         UE_LOG(LogBlendingAuto, Warning, TEXT("Could not find sections for SectionIndex %d, %d, or %d."), SectionIndex - 1, SectionIndex, SectionIndex + 1);
         return false;
     }
-    
     
     // Calculate frametime HeadEndTime + 10
     // 1. Define the offset in display frames
@@ -394,11 +376,11 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
     // Transform NewSectionEndTime to Display Rate before adding the offset
     FFrameTime NewSectionEndDisplayTime = FFrameRate::TransformTime(NewSectionEndTime, SubstitutionContext.TickResolution, SubstitutionContext.DisplayRate);
     int32 NewEndFrame = NewSectionEndDisplayTime.FloorToFrame().Value + DisplayFrameOffset;
-    
 
-    UE_LOG(LogBlendingAuto, Display, TEXT("New start Frame for tail section %d"), NewEndFrame);
+    // Move the tail section to the new start frame and shift its markers by the exact tick delta
+    const FFrameNumber TailStartTickBefore = TailSection->GetRange().GetLowerBoundValue();
+    const FFrameNumber TailEndTickBefore   = TailSection->GetRange().GetUpperBoundValue();
 
-    // Move the tail section to the new start frame
     FSequenceOpenResult MoveResult;
     bool bMoveSuccessTail = USequencerAbstractionBPLibrary::MoveAnimationSectionStartTo(SubstitutionRequest.LevelSequence, TailSection, NewEndFrame, MoveResult);
     if (!bMoveSuccessTail)
@@ -407,8 +389,30 @@ bool FBlendingAutomationBlender::BlendAnimationSections(
         return false;
     }
 
-    // Mark the sequence as changed so the modification can be saved
-    SubstitutionContext.MovieScene->MarkAsChanged();
+    const FFrameNumber TailStartTickAfter = TailSection->GetRange().GetLowerBoundValue();
+    const FFrameNumber TailTickDelta      = TailStartTickAfter - TailStartTickBefore;
+
+    UBlendingAutomationBFL::MoveMarkersWithSection(
+        SubstitutionRequest,
+        SubstitutionContext,
+        TailTickDelta,
+        TailStartTickBefore,
+        TailEndTickBefore
+    );
+
+    // Adding new markers for the new section
+    FMovieSceneMarkedFrame NewStartMarker(NewSection->GetRange().GetLowerBoundValue());
+    NewStartMarker.Label = FString::Printf(TEXT("s:%s"), *SubstitutionRequest.Label);
+
+    FMovieSceneMarkedFrame NewEndMarker(NewSection->GetRange().GetUpperBoundValue());
+    NewEndMarker.Label = FString::Printf(TEXT("e:%s"), *SubstitutionRequest.Label);
+
+    MovieScene->Modify();
+    MovieScene->AddMarkedFrame(NewStartMarker);
+    MovieScene->AddMarkedFrame(NewEndMarker);
+    MovieScene->SortMarkedFrames();
+    MovieScene->MarkAsChanged();
+        
 
     return true;
 }

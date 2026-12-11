@@ -24,8 +24,8 @@ public:
         FSubstitutionContext& Context, 
         const FSubstitutionRequest& Request
     );
- 
-private:
+
+    
     /** Exports all marked frames in the Level Sequence to an SRT subtitle file.
      *
      * @param LevelSequence The Level Sequence object containing the markers.
@@ -36,5 +36,8 @@ private:
         const FSubstitutionContext& Context,
         const FString& OutputSrtFilePath
     );
+ 
+private:
+
 
 };

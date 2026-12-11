@@ -212,7 +212,6 @@ bool FBlendingAutomationSplitter::SplitAnimationSection(
     }
 
     // Remove the start and end markers from the level sequence after splitting
-    UE_LOG(LogBlendingAuto, Display, TEXT("Deleteting markers at indices: StartMarkerIndex=%d, EndMarkerIndex=%d with labels: %s, %s"), StartMarkerIndex, EndMarkerIndex, *StartMarker.Label, *EndMarker.Label);
     MovieScene->DeleteMarkedFrame(StartMarkerIndex);
     MovieScene->DeleteMarkedFrame(EndMarkerIndex - 1);
 

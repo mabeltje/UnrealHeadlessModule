@@ -90,6 +90,7 @@ bool FBlendingAutomationExporter::ExportMarkersToSrt(
         return false;
     }
 
+    Context.MovieScene->SortMarkedFrames();
     const TArray<FMovieSceneMarkedFrame>& MarkedFrames = Context.MovieScene->GetMarkedFrames();
     if (MarkedFrames.Num() == 0)
     {
@@ -152,6 +153,8 @@ bool FBlendingAutomationExporter::ExportMarkersToSrt(
     }
 
     // Ensure target directory exists and save the file
+    
+    // FString Basename = SubstitutionRequest.OriginalAnimationPath.split()
     FString CleanPath = FPaths::ConvertRelativePathToFull(OutputSrtFilePath);
     FPaths::MakePlatformFilename(CleanPath);
 

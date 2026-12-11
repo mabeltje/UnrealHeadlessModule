@@ -137,7 +137,12 @@ bool UBlendingAutomationBFL::ProcessAnimationSubstitution(
         UE_LOG(LogBlendingAuto, Error, TEXT("Failed to export FBX: %s"), *ExportResult.message);
     }
 
-    UE_LOG(LogBlendingAuto, Display, TEXT("[Substitution Done] Successfully completed substitution for '%s'.\n"), *SubstitutionRequest.Label);
+    // Export updated timeline markers to SRT alongside the exported FBX
+    FString OutputSrtPath = FPaths::Combine(CleanExportDir, FString::Printf(TEXT("%s.srt"), *ExportFileName));
+    if (!FBlendingAutomationExporter::ExportMarkersToSrt(SubstitutionContext, OutputSrtPath))
+    {
+        UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to export markers to SRT: %s"), *OutputSrtPath);
+    }
 
     return (OutNewAnimation != nullptr);
 }
@@ -191,6 +196,7 @@ bool UBlendingAutomationBFL::LoadAndValidate(
     SubstitutionContext.TargetSkeleton = SkeletalSequenceDataAsset->Skeleton.LoadSynchronous();
     SubstitutionContext.TargetSkeletalMesh = SkeletalSequenceDataAsset->SkeletalMesh.LoadSynchronous();
     SubstitutionContext.ControlRigClass = SkeletalSequenceDataAsset->ControlRigClass.LoadSynchronous();
+    
     if (!SubstitutionContext.TargetSkeleton || !SubstitutionContext.TargetSkeletalMesh || !SubstitutionContext.ControlRigClass)
     {
         UE_LOG(LogBlendingAuto, Error, TEXT("Failed to load target skeleton or skeletal mesh from SkeletalSequenceDataAsset."));
@@ -283,7 +289,7 @@ bool UBlendingAutomationBFL::ReplaceSection(
     // TODO: Do not hardcode this, it works for now, because we only sub 1 section at a time
     // but if we want to sub multiple sections, we need to find the section index based
     // there is also no guarantee that the new section will always fit
-    if (!FitTailSections(SubstitutionRequest.LevelSequence, SubstitutionContext.MovieScene, SubstitutionContext.DisplayRate, SubstitutionContext.MarkerSectionMap, SectionIndex, SubstitutionContext.DonorAnim))
+    if (!FitTailSections(SubstitutionRequest, SubstitutionContext, SectionIndex))
     {
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move tail sections to fit the new section."));
         return false;
@@ -462,15 +468,54 @@ bool UBlendingAutomationBFL::RemoveSectionFromLevelSequence(
     return true;
 }
 
+bool UBlendingAutomationBFL::MoveMarkersWithSection(
+    const FSubstitutionRequest& SubstitutionRequest,
+    FSubstitutionContext& SubstitutionContext,
+    FFrameNumber TickOffset,
+    FFrameNumber OriginalSectionStartTick,
+    FFrameNumber OriginalSectionEndTick
+)
+{
+    if (TickOffset == 0)
+    {
+        return true;
+    }
 
-bool UBlendingAutomationBFL::FitTailSections(ULevelSequence* LevelSequence,
-        UMovieScene* MovieScene,
-        FFrameRate DisplayRate,
-        TMap<int32, FSectionLabelEntry>& MarkerSectionMap,
-        int32 SectionIndex,
-        UAnimSequence* donorAnimSequence)
+    UMovieScene* MovieScene = SubstitutionContext.MovieScene;
+    const int32 ToleranceTicks = SubstitutionContext.TickResolution.AsFrameNumber(0.05).Value;
+
+    MovieScene->Modify();
+    TArray<FMovieSceneMarkedFrame> Markers = MovieScene->GetMarkedFrames();
+
+    for (FMovieSceneMarkedFrame& Marker : Markers)
+    {
+        if (Marker.FrameNumber >= (OriginalSectionStartTick - ToleranceTicks) && Marker.FrameNumber <= (OriginalSectionEndTick + ToleranceTicks))
+        {
+            Marker.FrameNumber += TickOffset;
+        }
+    }
+
+    MovieScene->DeleteMarkedFrames();
+    for (const FMovieSceneMarkedFrame& Marker : Markers)
+    {
+        MovieScene->AddMarkedFrame(Marker);
+    }
+
+    MovieScene->MarkAsChanged();
+    return true;
+}
+
+bool UBlendingAutomationBFL::FitTailSections(
+        const FSubstitutionRequest& SubstitutionRequest,
+        FSubstitutionContext& SubstitutionContext,
+        int32 SectionIndex)
 {   
-    // TODO: Get this functions on the substitution context and request
+    ULevelSequence* LevelSequence = SubstitutionRequest.LevelSequence;
+    UMovieScene* MovieScene = SubstitutionContext.MovieScene;
+    FFrameRate DisplayRate = SubstitutionContext.DisplayRate;
+    TMap<int32, FSectionLabelEntry>& MarkerSectionMap = SubstitutionContext.MarkerSectionMap;
+    UAnimSequence* donorAnimSequence = SubstitutionContext.DonorAnim;
+
 
     // Find the head and the tail sections
     FSectionLabelEntry* NewEntry = MarkerSectionMap.Find(SectionIndex);
@@ -511,7 +556,6 @@ bool UBlendingAutomationBFL::FitTailSections(ULevelSequence* LevelSequence,
     FFrameTime TailStartTime = TailEntry->Section->GetRange().GetLowerBoundValue();
     int32 LengthBetweenSections = TailStartTime.FloorToFrame().Value - HeadEndTime.FloorToFrame().Value;
 
-
     // If the gap that was left is smaller than the donor animation length, move the tail section to the right by the difference
     int32 Difference = LengthBetweenSections - DonorLength.FloorToFrame().Value;
 
@@ -526,6 +570,9 @@ bool UBlendingAutomationBFL::FitTailSections(ULevelSequence* LevelSequence,
     // We need to make sure there is enough space for the new section to be added
     int32 NewStartDisplayFrameForTail = NewStartDisplayTimeForTail.FloorToFrame().Value + 1;
 
+    FFrameNumber TailStartTickBefore = TailEntry->Section->GetRange().GetLowerBoundValue();
+    FFrameNumber TailEndTickBefore = TailEntry->Section->GetRange().GetUpperBoundValue();
+
     FSequenceOpenResult MoveResult;
     bool bMoveSuccess = USequencerAbstractionBPLibrary::MoveAnimationSectionStartTo(LevelSequence, TailEntry->Section, NewStartDisplayFrameForTail, MoveResult);
     if (!bMoveSuccess)
@@ -533,6 +580,18 @@ bool UBlendingAutomationBFL::FitTailSections(ULevelSequence* LevelSequence,
         UE_LOG(LogBlendingAuto, Warning, TEXT("Failed to move section %s to start frame %d: %s"), *TailEntry->Section->GetName(), NewStartDisplayFrameForTail, *MoveResult.Error);
         return false;
     }
+
+    const FFrameNumber TailStartTickAfter = TailEntry->Section->GetRange().GetLowerBoundValue();
+    const FFrameNumber TailEndTickAfter = TailEntry->Section->GetRange().GetUpperBoundValue();
+    const FFrameNumber TailTickDelta =  TailStartTickAfter - TailStartTickBefore;
+
+    UBlendingAutomationBFL::MoveMarkersWithSection(
+        SubstitutionRequest,
+        SubstitutionContext,
+        TailTickDelta,
+        TailStartTickBefore,
+        TailEndTickBefore
+    );
 
     return true;
 }
